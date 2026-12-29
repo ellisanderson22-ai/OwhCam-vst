@@ -3,6 +3,9 @@
 #include <array>
 #include <cmath>
 #include <vector>
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 // OWH CAM DSP core. ZERO-LATENCY design:
 //  - minimum-phase biquads / state-variable filters only (no linear phase)
