@@ -1,2 +1,27 @@
-cmake -B build -A x64
-cmake --build build --config Release --parallel
+name: Build OWH CAM (Windows VST3 + Standalone)
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure (MSVC, Release)
+        run: cmake -B build -A x64 -DCMAKE_BUILD_TYPE=Release -S OWH-CAM-source
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Collect artefacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item -Recurse "build/OWHCAM_artefacts/Release/VST3/OWH CAM.vst3" dist/
+          Copy-Item "build/OWHCAM_artefacts/Release/Standalone/OWH CAM.exe" dist/
+          Copy-Item -Recurse OWH-CAM-source/tools dist/
+          Copy-Item OWH-CAM-source/README.md dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OWH-CAM-windows
+          path: dist
