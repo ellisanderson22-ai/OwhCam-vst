@@ -46,11 +46,23 @@ public:
     juce::String lastFiredName() const { return lastFired; }
     int64_t lastFiredMs() const { return lastFiredTime; }
 
+    // MPC-style XY state for the HUD. Section -1 / valid=false when no
+    // gesture effect is active. XY never writes any *_mix parameter.
+    struct XyInfo { int section = -1; float x = 0.5f, y = 0.5f; bool valid = false;
+                    juce::String xId, yId, xLabel, yLabel; };
+    XyInfo getXyInfo() const;
+
     juce::AudioProcessorValueTreeState apvts;
     GestureEngine gestureEngine;
 
 private:
     void oscMessageReceived (const juce::OSCMessage&) override;
+    void applyXyFromGesture();
+    std::atomic<int> xySection { -1 };
+    std::atomic<float> xyX { 0.5f }, xyY { 0.5f };
+    std::atomic<bool> xyIsValid { false };
+    int xyLastWrittenSection = -1;
+    float xyLastWrittenX = -1.0f, xyLastWrittenY = -1.0f;
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     float p (const char* id) const { return apvts.getRawParameterValue (id)->load(); }
 

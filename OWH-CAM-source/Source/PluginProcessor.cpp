@@ -6,6 +6,26 @@ using namespace juce;
 static const char* secIds[] = { "env","hp","lp","tape","stut","bloom","freeze",
                                 "halo","widen","crush","gate","riser","horns","prayer" };
 
+// MPC-style XY mapping per section: X = hand left-to-right, Y = hand
+// bottom-to-top. Mix is deliberately absent: Mix stays manual on all effects.
+struct XyMap { const char* xId; const char* yId; const char* xLabel; const char* yLabel; };
+static const XyMap xyMaps[] = {
+    { "env_base",    "env_res",    "Base Hz",   "Resonance" },  // EnvFilter
+    { "hp_cut",      "hp_res",     "Cutoff",    "Resonance" },  // HighPass
+    { "lp_cut",      "lp_res",     "Cutoff",    "Resonance" },  // LowPass
+    { "tape_time",   "tape_curve", "Time",      "Curve" },      // TapeStop
+    { "stut_div",    "stut_gate",  "Division",  "Gate" },       // Stutter (X stepped)
+    { "bloom_decay", "bloom_size", "Decay",     "Size" },       // Bloom
+    { "freeze_len",  "freeze_rel", "Length",    "Release" },    // Freeze
+    { "halo_rate",   "halo_depth", "Rate",      "Depth" },      // Halo
+    { "widen_width", "widen_rel",  "Width",     "Release" },    // Widen
+    { "crush_bits",  "crush_rate", "Bits",      "Downsample" }, // Crush (stepped)
+    { "gate_div",    "gate_depth", "Division",  "Depth" },      // GateChop (X stepped)
+    { "riser_peak",  "riser_noise","Peak Hz",   "Noise" },      // Riser
+    { "horns_drive", "horns_tone", "Drive",     "Tone Hz" },    // Horns
+    { nullptr,       nullptr,      nullptr,     nullptr }       // PrayerReset
+};
+
 AudioProcessorValueTreeState::ParameterLayout OwhCamProcessor::createLayout()
 {
     AudioProcessorValueTreeState::ParameterLayout L;
@@ -131,6 +151,50 @@ void OwhCamProcessor::prayerReset()
     lastFired = "PRAYER RESET"; lastFiredTime = Time::currentTimeMillis();
 }
 
+void OwhCamProcessor::applyXyFromGesture()
+{
+    int sec = gestureEngine.mapping[(size_t) gestureEngine.current()];
+    if (sec < 0 || sec >= (int) Section::PrayerReset || !gestureEngine.xyValid()) {
+        xyIsValid.store (false);
+        xySection.store (-1);
+        xyLastWrittenSection = -1;
+        return; // values hold where the hand left them on release
+    }
+    float x = gestureEngine.xyX(), y = gestureEngine.xyY();
+    xySection.store (sec);
+    xyX.store (x);
+    xyY.store (y);
+    xyIsValid.store (true);
+    bool sectionChanged = sec != xyLastWrittenSection;
+    if (!sectionChanged && std::fabs (x - xyLastWrittenX) < 0.002f
+        && std::fabs (y - xyLastWrittenY) < 0.002f)
+        return; // throttle host automation writes
+    const auto& map = xyMaps[sec];
+    // Normalised writes respect parameter skew and step/choice snapping,
+    // and the editor knobs move with the hand. Never writes *_mix.
+    if (auto* px = apvts.getParameter (map.xId)) px->setValueNotifyingHost (x);
+    if (auto* py = apvts.getParameter (map.yId)) py->setValueNotifyingHost (y);
+    xyLastWrittenSection = sec;
+    xyLastWrittenX = x;
+    xyLastWrittenY = y;
+}
+
+OwhCamProcessor::XyInfo OwhCamProcessor::getXyInfo() const
+{
+    XyInfo info;
+    info.section = xySection.load();
+    info.x = xyX.load();
+    info.y = xyY.load();
+    info.valid = xyIsValid.load() && info.section >= 0
+                 && info.section < (int) Section::PrayerReset;
+    if (info.valid) {
+        const auto& map = xyMaps[info.section];
+        info.xId = map.xId; info.yId = map.yId;
+        info.xLabel = map.xLabel; info.yLabel = map.yLabel;
+    }
+    return info;
+}
+
 void OwhCamProcessor::oscMessageReceived (const OSCMessage& m)
 {
     auto addr = m.getAddressPattern().toString();
@@ -139,9 +203,11 @@ void OwhCamProcessor::oscMessageReceived (const OSCMessage& m)
         h.present = true; lastLandmarkMs.store (Time::currentTimeMillis());
         for (int i = 0; i < 63; ++i) h.lm[(size_t) i] = m[i + 1].getFloat32();
         gestureEngine.pushFrame (oscLeft, oscRight, (double) Time::currentTimeMillis());
+        applyXyFromGesture();
     } else if (addr == "/owh/handlost" && m.size() >= 1) {
         (m[0].getInt32() == 0 ? oscLeft : oscRight).present = false;
         gestureEngine.pushFrame (oscLeft, oscRight, (double) Time::currentTimeMillis());
+        applyXyFromGesture();
     } else if (addr == "/owh/trigger" && m.size() >= 2) { // sectionName, held
         auto name = m[0].getString();
         for (size_t i = 0; i < (size_t) Section::Count; ++i)

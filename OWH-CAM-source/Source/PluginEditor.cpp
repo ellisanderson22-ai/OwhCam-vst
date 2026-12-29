@@ -107,6 +107,46 @@ void LcdComponent::paint (Graphics& g)
     g.drawText ("DEFAULT: DRY / BYPASS - GESTURE = EFX", 14, (int) b.getHeight() - 24, 320, 16, Justification::left);
     g.drawText (Time::getCurrentTime().formatted ("%H:%M:%S"), (int) b.getWidth() - 90,
                 (int) b.getHeight() - 24, 76, 16, Justification::right);
+    // MPC-style XY pad: framed square, crosshair at hand position, readouts
+    // for the active effect's X/Y parameters. Mix is never XY-controlled.
+    if (auto xy = proc.getXyInfo(); xy.valid) {
+        const float pad = 150.0f;
+        Rectangle<float> padBounds (b.getRight() - pad - 16.0f, 56.0f, pad, pad);
+        g.setColour (Colour (0x660a0406)); g.fillRect (padBounds);
+        g.setColour (HUD_RED); g.drawRect (padBounds, 2.0f);
+        g.setColour (Colour (0x44ff1e1e));
+        for (int k = 1; k < 3; ++k) {
+            float fx = padBounds.getX() + pad * (float) k / 3.0f;
+            float fy = padBounds.getY() + pad * (float) k / 3.0f;
+            g.drawVerticalLine ((int) fx, padBounds.getY(), padBounds.getBottom());
+            g.drawHorizontalLine ((int) fy, padBounds.getX(), padBounds.getRight());
+        }
+        float cx = padBounds.getX() + xy.x * pad;
+        float cy = padBounds.getY() + (1.0f - xy.y) * pad;
+        g.setColour (Colour (0x88ff1e1e));
+        g.drawVerticalLine ((int) cx, padBounds.getY(), padBounds.getBottom());
+        g.drawHorizontalLine ((int) cy, padBounds.getX(), padBounds.getRight());
+        g.setColour (HUD_RED);
+        g.drawEllipse (Rectangle<float> (22.0f, 22.0f).withCentre ({ cx, cy }), 2.2f);
+        g.setColour (HUD_PALE);
+        g.fillEllipse (Rectangle<float> (5.0f, 5.0f).withCentre ({ cx, cy }));
+        auto valueText = [&] (const String& id) {
+            if (auto* param = proc.apvts.getParameter (id))
+                return param->getCurrentValueAsText();
+            return String ("--");
+        };
+        g.setFont (Font (FontOptions (12.0f)).boldened()); g.setColour (HUD_PALE);
+        g.drawText (String ("XY // ") + sectionName ((Section) xy.section),
+                    (int) padBounds.getX(), (int) padBounds.getY() - 20, (int) pad, 16,
+                    Justification::left);
+        g.setFont (Font (FontOptions (11.5f))); g.setColour (HUD_RED);
+        g.drawText ("X " + xy.xLabel + ": " + valueText (xy.xId),
+                    (int) padBounds.getX(), (int) padBounds.getBottom() + 4, (int) pad, 15,
+                    Justification::left);
+        g.drawText ("Y " + xy.yLabel + ": " + valueText (xy.yId),
+                    (int) padBounds.getX(), (int) padBounds.getBottom() + 20, (int) pad, 15,
+                    Justification::left);
+    }
     int64_t since = Time::currentTimeMillis() - proc.lastFiredMs();
     if (since < 900 && proc.lastFiredName().isNotEmpty()) {
         g.setColour (HUD_PALE); g.setFont (Font (FontOptions (30.0f)).boldened());
