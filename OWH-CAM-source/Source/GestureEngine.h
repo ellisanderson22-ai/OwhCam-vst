@@ -9,7 +9,7 @@
 
 enum class Gesture { None, Point, Fist, Sword, OpenPalm, Pinch, Horns, Claw,
                      PalmsTogether, KnobCW, KnobCCW, HandRaise, HandLower, TwoHandsApart };
-enum class Section { Bypass, HighPass, LowPass, TapeStop, Stutter, Bloom, Freeze,
+enum class Section { EnvFilter, HighPass, LowPass, TapeStop, Stutter, Bloom, Freeze,
                      Halo, Widen, Crush, GateChop, Riser, Horns, PrayerReset, Count };
 
 inline const char* gestureName (Gesture g) {
@@ -22,7 +22,7 @@ inline const char* gestureName (Gesture g) {
         case Gesture::TwoHandsApart: return "WIDEN"; default: return "--"; }
 }
 inline const char* sectionName (Section s) {
-    switch (s) { case Section::Bypass: return "BYPASS"; case Section::HighPass: return "HIGH-PASS";
+    switch (s) { case Section::EnvFilter: return "ENV FILTER"; case Section::HighPass: return "HIGH-PASS";
         case Section::LowPass: return "LOW-PASS"; case Section::TapeStop: return "TAPE STOP";
         case Section::Stutter: return "STUTTER"; case Section::Bloom: return "BLOOM";
         case Section::Freeze: return "FREEZE"; case Section::Halo: return "HALO";
@@ -45,7 +45,7 @@ public:
     std::function<void (Gesture, bool held, float height01, float velocity)> onGesture;
 
     // Interchangeable mapping (defaults per Ellis spec). -1 = unmapped.
-    std::array<int, 14> mapping { -1, (int) Section::Bypass, (int) Section::TapeStop,
+    std::array<int, 14> mapping { -1, (int) Section::EnvFilter, (int) Section::TapeStop,
         (int) Section::Stutter, (int) Section::Bloom, (int) Section::Freeze,
         (int) Section::Horns, (int) Section::Crush, (int) Section::PrayerReset,
         (int) Section::HighPass, (int) Section::LowPass, (int) Section::Riser,
@@ -129,6 +129,6 @@ private:
     }
     std::array<HandFrame, 2> hands {};
     Gesture active = Gesture::None, candidate = Gesture::None;
-    double candidateSince = 0, holdMs = 90.0, knobWindowStart = 0;
+    double candidateSince = 0, holdMs = 50.0, knobWindowStart = 0;
     float height = 0.5f, velocity = 0.0f, lastAngle = -999.0f, knobAccum = 0.0f;
 };

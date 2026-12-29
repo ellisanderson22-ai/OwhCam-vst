@@ -4,64 +4,116 @@ using namespace juce;
 static const int bones[][2] = { {0,1},{1,2},{2,3},{3,4},{0,5},{5,6},{6,7},{7,8},{5,9},{9,10},
     {10,11},{11,12},{9,13},{13,14},{14,15},{15,16},{13,17},{17,18},{18,19},{19,20},{0,17} };
 
+
+// BEST DOGGER HUD: red JARVIS-style tracking display.
+static const Colour HUD_RED   { 0xffff1e1e };
+static const Colour HUD_DIM   { 0xff8f1218 };
+static const Colour HUD_PALE  { 0xffffd7d7 };
+
 void LcdComponent::paint (Graphics& g)
 {
     auto b = getLocalBounds().toFloat();
-    g.setColour (Colour (0xff101418)); g.fillRect (b);
-    // washed-out digicam gradient + scanlines
-    g.setGradientFill (ColourGradient (Colour (0x331a2a3a), b.getTopLeft(),
-                                       Colour (0x33000000), b.getBottomLeft(), false));
-    g.fillRect (b);
-    g.setColour (Colour (0x14000000));
-    for (float y = b.getY(); y < b.getBottom(); y += 3.0f) g.drawHorizontalLine ((int) y, b.getX(), b.getRight());
+    g.setColour (Colour (0xff0a0406)); g.fillRect (b);
+
+    // camera feed (dimmed, red-tinted) from the bundled tracker
+    auto img = proc.preview();
+    if (img.isValid()) {
+        g.setOpacity (0.55f);
+        g.drawImage (img, b, RectanglePlacement::fillDestination);
+        g.setOpacity (1.0f);
+        g.setColour (Colour (0x55ff0000)); g.fillRect (b);
+        g.setColour (Colour (0xaa0a0406)); g.fillRect (b);
+    }
+    // HUD grid + scan sweep
+    g.setColour (Colour (0x22ff1e1e));
+    for (float x = b.getX(); x < b.getRight(); x += 40.0f) g.drawVerticalLine ((int) x, b.getY(), b.getBottom());
+    for (float y = b.getY(); y < b.getBottom(); y += 40.0f) g.drawHorizontalLine ((int) y, b.getX(), b.getRight());
+    float sweep = b.getX() + std::fmod ((float) Time::currentTimeMillis() * 0.08f, b.getWidth());
+    g.setColour (Colour (0x33ff1e1e)); g.fillRect (sweep, b.getY(), 2.0f, b.getHeight());
+    // corner brackets
+    g.setColour (HUD_RED);
+    const float L = 26.0f;
+    for (int k = 0; k < 4; ++k) {
+        float cx = (k % 2 == 0) ? b.getX() + 8 : b.getRight() - 8;
+        float cy = (k < 2) ? b.getY() + 8 : b.getBottom() - 8;
+        float sx = (k % 2 == 0) ? 1.0f : -1.0f, sy = (k < 2) ? 1.0f : -1.0f;
+        g.drawLine (cx, cy, cx + sx * L, cy, 2.5f);
+        g.drawLine (cx, cy, cx, cy + sy * L, 2.5f);
+    }
 
     auto hands = proc.lastHands();
     bool anyHand = false;
+    const int fingertips[] = { 4, 8, 12, 16, 20 };
     for (auto& h : hands) if (h.present) {
         anyHand = true;
-        auto pt = [&] (int i) { return Point<float> (b.getX() + (1.0f - h.x (i)) * b.getWidth(),
+        // landmarks arrive already mirrored (selfie view); draw as-is
+        auto pt = [&] (int i) { return Point<float> (b.getX() + h.x (i) * b.getWidth(),
                                                      b.getY() + h.y (i) * b.getHeight()); };
-        g.setColour (Colour (0xff39ff6a));
-        for (auto& bone : bones) g.drawLine (Line<float> (pt (bone[0]), pt (bone[1])), 2.0f);
-        for (int i = 0; i < 21; ++i) g.fillEllipse (Rectangle<float> (5, 5).withCentre (pt (i)));
-        // focus brackets around hand
-        auto c = pt (9); float s = 46.0f;
-        g.setColour (Colours::white);
-        for (int k = 0; k < 4; ++k) {
-            float sx = (k % 2 == 0 ? -1.0f : 1.0f), sy = (k < 2 ? -1.0f : 1.0f);
-            g.drawLine (c.x + sx * s, c.y + sy * s, c.x + sx * s * 0.55f, c.y + sy * s, 2.0f);
-            g.drawLine (c.x + sx * s, c.y + sy * s, c.x + sx * s, c.y + sy * s * 0.55f, 2.0f);
+        // bones: glowing red core over dim halo
+        for (auto& bone : bones) {
+            g.setColour (Colour (0x55ff1e1e));
+            g.drawLine (Line<float> (pt (bone[0]), pt (bone[1])), 5.0f);
+            g.setColour (HUD_RED);
+            g.drawLine (Line<float> (pt (bone[0]), pt (bone[1])), 1.8f);
+        }
+        // digitized red rings on every joint, bigger on fingertips
+        float pulse = 1.0f + 0.18f * std::sin ((float) Time::currentTimeMillis() * 0.008f);
+        for (int i = 0; i < 21; ++i) {
+            bool tip = false;
+            for (int t : fingertips) if (t == i) tip = true;
+            float r = (tip ? 11.0f : 6.5f) * pulse;
+            auto c = pt (i);
+            g.setColour (HUD_RED);
+            g.drawEllipse (Rectangle<float> (r * 2, r * 2).withCentre (c), tip ? 2.4f : 1.6f);
+            g.setColour (Colour (0x88ff1e1e));
+            g.drawEllipse (Rectangle<float> (r * 3.1f, r * 3.1f).withCentre (c), 1.0f);
+            g.setColour (HUD_PALE);
+            g.fillEllipse (Rectangle<float> (3.5f, 3.5f).withCentre (c));
+            if (tip) { // tick marks, Stark-style
+                for (int k = 0; k < 4; ++k) {
+                    float a = k * MathConstants<float>::halfPi + 0.4f;
+                    g.setColour (HUD_RED);
+                    g.drawLine (c.x + std::cos (a) * r * 1.25f, c.y + std::sin (a) * r * 1.25f,
+                                c.x + std::cos (a) * r * 1.6f,  c.y + std::sin (a) * r * 1.6f, 1.8f);
+                }
+            }
+        }
+        // rotating reticle around palm centre
+        auto c = pt (9);
+        float rot = (float) Time::currentTimeMillis() * 0.0012f;
+        for (int k = 0; k < 3; ++k) {
+            Path arc;
+            arc.addCentredArc (c.x, c.y, 58.0f, 58.0f, 0.0f,
+                               rot + k * 2.094f, rot + k * 2.094f + 1.5f, true);
+            g.setColour (Colour (0xccff1e1e));
+            g.strokePath (arc, PathStrokeType (2.0f));
         }
     }
-    if (!anyHand && cameraViewer == nullptr) {
-        g.setColour (Colour (0xff8fa3b8)); g.setFont (Font (FontOptions (15.0f)));
-        g.drawText (proc.oscConnected() ? "NO HAND - OSC :47861 LISTENING" : "NO CAMERA / OSC OFFLINE", getLocalBounds(), Justification::centred);
-        g.setFont (Font (FontOptions (11.0f)));
-        g.drawText ("run tools/mediapipe_osc_helper.py or press CAMERA", getLocalBounds().translated (0, 22), Justification::centred);
+    if (! anyHand) {
+        g.setColour (HUD_PALE); g.setFont (Font (FontOptions (16.0f)).boldened());
+        g.drawText (proc.landmarkAgeMs() < 4000 ? "HAND LOST - SHOW ME YOUR HAND"
+                                                : "SCANNING FOR HAND...",
+                    getLocalBounds(), Justification::centred);
+        g.setFont (Font (FontOptions (11.5f))); g.setColour (HUD_DIM);
+        g.drawText (proc.getTrackerStatus(), getLocalBounds().translated (0, 24), Justification::centred);
     }
-    // OSD
-    g.setFont (Font (FontOptions (14.0f)).boldened());
-    g.setColour (Colours::red);
-    if ((Time::currentTimeMillis() / 700) % 2 == 0) g.fillEllipse (10, 10, 10, 10);
-    g.setColour (Colours::white);
-    g.drawText ("REC  SP", 26, 6, 90, 18, Justification::left);
-    g.drawText ("OWH CAM", (int) b.getWidth() - 110, 6, 100, 18, Justification::right);
-    g.setFont (Font (FontOptions (12.0f)));
-    g.drawText ("[||||  ]", (int) b.getWidth() - 70, (int) b.getHeight() - 22, 62, 16, Justification::right);
-    g.drawText ("W ------o-- T", 10, (int) b.getHeight() - 22, 110, 16, Justification::left);
-    g.setColour (Colour (0xffff8c1a));
-    g.drawText (Time::getCurrentTime().formatted ("%Y/%m/%d %H:%M"),
-                (int) b.getWidth() / 2 - 60, (int) b.getHeight() - 22, 120, 16, Justification::centred);
-    // gesture + fired readout / shutter flash
-    g.setColour (Colour (0xff39ff6a)); g.setFont (Font (FontOptions (16.0f)).boldened());
-    g.drawText (gestureName (proc.currentGesture()), 10, 28, 160, 20, Justification::left);
+    // HUD readouts
+    g.setFont (Font (FontOptions (13.0f)).boldened()); g.setColour (HUD_RED);
+    g.drawText ("BEST DOGGER // OWH CAM", 14, 10, 240, 18, Justification::left);
+    g.drawText (anyHand ? "HAND LOCKED" : "SEARCHING", (int) b.getWidth() - 150, 10, 136, 18, Justification::right);
+    g.setFont (Font (FontOptions (17.0f)).boldened()); g.setColour (HUD_PALE);
+    g.drawText (String ("GESTURE: ") + gestureName (proc.currentGesture()), 14, 32, 280, 22, Justification::left);
+    g.setFont (Font (FontOptions (11.5f))); g.setColour (HUD_DIM);
+    g.drawText ("DEFAULT: DRY / BYPASS - GESTURE = EFX", 14, (int) b.getHeight() - 24, 320, 16, Justification::left);
+    g.drawText (Time::getCurrentTime().formatted ("%H:%M:%S"), (int) b.getWidth() - 90,
+                (int) b.getHeight() - 24, 76, 16, Justification::right);
     int64_t since = Time::currentTimeMillis() - proc.lastFiredMs();
     if (since < 900 && proc.lastFiredName().isNotEmpty()) {
-        if (since < 90) { g.setColour (Colour (0xccffffff)); g.fillRect (b); }
-        g.setColour (Colours::white); g.setFont (Font (FontOptions (26.0f)).boldened());
-        g.drawText (proc.lastFiredName() + " >", getLocalBounds(), Justification::centred);
+        g.setColour (HUD_PALE); g.setFont (Font (FontOptions (30.0f)).boldened());
+        g.drawText ("[ " + proc.lastFiredName() + " ]", getLocalBounds(), Justification::centred);
     }
 }
+
 
 static std::vector<std::pair<String,String>> knobParamsFor (Section s)
 {
@@ -78,11 +130,11 @@ static std::vector<std::pair<String,String>> knobParamsFor (Section s)
         case Section::GateChop: return {{"gate_depth","Depth"},{"gate_mix","Mix"},{"gate_atk","Attack"},{"gate_rel","Release"}};
         case Section::Riser:    return {{"riser_len","Length"},{"riser_peak","Peak"},{"riser_noise","Noise"},{"riser_mix","Mix"}};
         case Section::Horns:    return {{"horns_drive","Drive"},{"horns_tone","Tone"},{"horns_mix","Mix"},{"horns_rel","Release"}};
-        default:                return {{"bypass_mix","Fade"},{"bypass_atk","Attack"},{"bypass_rel","Release"},{"out_gain","Out dB"}};
+        default:                return {{"env_sens","Sensitivity"},{"env_base","Base Hz"},{"env_range","Range Oct"},{"env_res","Resonance"}};
     }
 }
 static const char* secId (Section s) {
-    static const char* ids[] = { "bypass","hp","lp","tape","stut","bloom","freeze",
+    static const char* ids[] = { "env","hp","lp","tape","stut","bloom","freeze",
                                  "halo","widen","crush","gate","riser","horns","prayer" };
     return ids[(size_t) s];
 }
@@ -102,30 +154,14 @@ OwhCamEditor::OwhCamEditor (OwhCamProcessor& p) : AudioProcessorEditor (&p), pro
     }
     prayerBtn.onClick = [this] { proc.prayerReset(); };
     addAndMakeVisible (prayerBtn);
-    cameraBtn.onClick = [this] {
-#if OWH_HAS_CAMERA
-        if (camera == nullptr) {
-            auto devices = CameraDevice::getAvailableDevices();
-            if (!devices.isEmpty()) {
-                camera.reset (CameraDevice::openDevice (0, 320, 240, 640, 480, false));
-                if (camera != nullptr) {
-                    lcd.cameraViewer.reset (camera->createViewerComponent());
-                    lcd.addAndMakeVisible (lcd.cameraViewer.get());
-                    lcd.cameraViewer->setBounds (lcd.getLocalBounds());
-                    lcd.cameraViewer->toBack();
-                }
-            }
-        } else { lcd.cameraViewer.reset(); camera.reset(); }
-#else
-        status.setText ("camera preview n/a on this platform - use OSC helper", dontSendNotification);
-#endif
-    };
-    addAndMakeVisible (cameraBtn);
+    trackerBtn.onClick = [this] { proc.startTracker(); };
+    addAndMakeVisible (trackerBtn);
+    proc.startTracker(); // camera + hand tracking come up with the plugin
     modeBox.addItemList ({ "Momentary", "Latch", "One-Shot" }, 1);
     addAndMakeVisible (modeBox);
     status.setJustificationType (Justification::centred);
     addAndMakeVisible (status);
-    selectSection (Section::HighPass);
+    selectSection (Section::EnvFilter);
     setSize (860, 640);
     startTimerHz (20);
 }
@@ -156,41 +192,49 @@ void OwhCamEditor::timerCallback()
     for (size_t i = 0; i < pads.size(); ++i) {
         float a = proc.sectionAmount ((Section) i);
         pads[i].setColour (TextButton::buttonColourId,
-            (Section) i == selected ? Colour (0xff3a4a5a) : Colour (0xff22282e));
+            (Section) i == selected ? Colour (0xff5a1016) : Colour (0xff18090c));
         pads[i].setColour (TextButton::textColourOffId,
-            a > 0.05f ? Colour (0xff39ff6a) : Colours::white);
+            a > 0.05f ? Colour (0xffff2a2a) : Colour (0xffffc9c9));
     }
+    bool tracking = proc.landmarkAgeMs() < 1500;
     status.setText (String ("gesture: ") + gestureName (proc.currentGesture())
-        + "   OSC :47861 " + (proc.oscConnected() ? "listening" : "offline")
+        + "   hand: " + (tracking ? "TRACKED" : "not seen")
+        + "   " + proc.getTrackerStatus()
         + "   latency: 0 samples", dontSendNotification);
 }
+
 
 void OwhCamEditor::paint (Graphics& g)
 {
     auto b = getLocalBounds().toFloat();
-    // silver digicam body
-    g.setGradientFill (ColourGradient (Colour (0xffc9ccd1), b.getTopLeft(),
-                                       Colour (0xff8b9096), b.getBottomLeft(), false));
-    g.fillRoundedRectangle (b.reduced (4), 18.0f);
-    g.setColour (Colour (0xff6d7278));
-    g.drawRoundedRectangle (b.reduced (4), 18.0f, 2.0f);
-    for (auto& corner : { b.getTopLeft(), b.getTopRight(), b.getBottomLeft(), b.getBottomRight() }) {
-        auto c = corner + Point<float> (corner.x < b.getCentreX() ? 18.0f : -18.0f,
-                                        corner.y < b.getCentreY() ? 18.0f : -18.0f);
-        g.setColour (Colour (0xff555a60)); g.fillEllipse (Rectangle<float> (10, 10).withCentre (c));
-        g.setColour (Colour (0xff33373c)); g.drawLine (c.x - 3, c.y, c.x + 3, c.y, 1.6f);
+    // dark HUD body, red trim
+    g.setGradientFill (ColourGradient (Colour (0xff1a070a), b.getTopLeft(),
+                                       Colour (0xff050203), b.getBottomLeft(), false));
+    g.fillRoundedRectangle (b.reduced (4), 16.0f);
+    g.setColour (HUD_RED);
+    g.drawRoundedRectangle (b.reduced (4), 16.0f, 1.6f);
+    g.setColour (Colour (0x44ff1e1e));
+    g.drawRoundedRectangle (b.reduced (9), 13.0f, 1.0f);
+    // gold diamond dog tag (Best Dogger)
+    {
+        Path tag;
+        auto c = Point<float> (44.0f, 34.0f);
+        tag.startNewSubPath (c.x, c.y - 15); tag.lineTo (c.x + 12, c.y);
+        tag.lineTo (c.x, c.y + 15); tag.lineTo (c.x - 12, c.y); tag.closeSubPath();
+        g.setColour (Colour (0xffffc21e)); g.fillPath (tag);
+        g.setColour (Colour (0xff0a0406));
+        g.fillEllipse (Rectangle<float> (6, 6).withCentre (c + Point<float> (0, -3)));
     }
-    g.setColour (Colour (0xff2b2f34)); g.setFont (Font (FontOptions (20.0f)).boldened());
-    g.drawText ("OWH CAM", 28, 14, 200, 24, Justification::left);
-    g.setFont (Font (FontOptions (11.0f)));
-    g.drawText ("Rowh Audio - gesture master EFX - 4.0 MEGA PIXELS", 28, 38, 340, 14, Justification::left);
-    // LCD bezel
+    g.setColour (HUD_PALE); g.setFont (Font (FontOptions (21.0f)).boldened());
+    g.drawText ("OWH CAM", 66, 14, 200, 26, Justification::left);
+    g.setColour (HUD_RED); g.setFont (Font (FontOptions (11.0f)).boldened());
+    g.drawText ("BEST DOGGER TACTICAL EFX // ROWH AUDIO", 66, 40, 380, 14, Justification::left);
     auto lcdArea = Rectangle<int> (28, 60, 520, 390);
-    g.setColour (Colour (0xff1c1f23)); g.fillRoundedRectangle (lcdArea.expanded (10).toFloat(), 10.0f);
-    // mapping readout (right column)
-    g.setColour (Colour (0xff2b2f34)); g.setFont (Font (FontOptions (12.0f)).boldened());
+    g.setColour (Colour (0xff12040a)); g.fillRoundedRectangle (lcdArea.expanded (8).toFloat(), 10.0f);
+    g.setColour (HUD_DIM); g.drawRoundedRectangle (lcdArea.expanded (8).toFloat(), 10.0f, 1.2f);
+    g.setColour (HUD_RED); g.setFont (Font (FontOptions (12.5f)).boldened());
     g.drawText ("GESTURE MAP", 580, 60, 240, 16, Justification::left);
-    g.setFont (Font (FontOptions (11.5f)));
+    g.setFont (Font (FontOptions (11.5f))); g.setColour (HUD_PALE);
     StringArray lines;
     for (int gi = 1; gi < 14; ++gi) {
         int sec = proc.gestureEngine.mapping[(size_t) gi];
@@ -203,8 +247,7 @@ void OwhCamEditor::paint (Graphics& g)
 void OwhCamEditor::resized()
 {
     lcd.setBounds (28, 60, 520, 390);
-    if (lcd.cameraViewer != nullptr) lcd.cameraViewer->setBounds (lcd.getLocalBounds());
-    cameraBtn.setBounds (580, 300, 110, 30);
+    trackerBtn.setBounds (580, 300, 110, 30);
     prayerBtn.setBounds (700, 300, 132, 30);
     modeBox.setBounds (580, 340, 150, 26);
     status.setBounds (28, 606, 804, 20);

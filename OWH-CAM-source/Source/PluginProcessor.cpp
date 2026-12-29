@@ -3,7 +3,7 @@
 
 using namespace juce;
 
-static const char* secIds[] = { "bypass","hp","lp","tape","stut","bloom","freeze",
+static const char* secIds[] = { "env","hp","lp","tape","stut","bloom","freeze",
                                 "halo","widen","crush","gate","riser","horns","prayer" };
 
 AudioProcessorValueTreeState::ParameterLayout OwhCamProcessor::createLayout()
@@ -51,6 +51,10 @@ AudioProcessorValueTreeState::ParameterLayout OwhCamProcessor::createLayout()
     add ("riser_noise", "Riser Noise", { 0.0f, 1.0f }, 0.35f);
     add ("horns_drive", "Horns Drive dB", { 0.0f, 36.0f }, 14);
     add ("horns_tone", "Horns Tone Hz", skew (500, 16000, 4000), 7000);
+    add ("env_sens", "Env Sensitivity", { 0.0f, 2.0f }, 1.0f);
+    add ("env_base", "Env Base Hz", skew (80, 4000, 600), 300);
+    add ("env_range", "Env Range Oct", { 0.0f, 4.0f }, 2.5f);
+    add ("env_res", "Env Resonance", { 0.5f, 8.0f }, 2.0f);
     add ("out_gain", "Output Gain dB", { -24.0f, 12.0f }, 0);
     L.add (std::make_unique<AudioParameterChoice> (ParameterID { "quantize", 1 },
            "Beat Quantize", StringArray { "Off", "1/4", "1/2", "1 Bar" }, 0));
@@ -65,14 +69,29 @@ OwhCamProcessor::OwhCamProcessor()
     for (auto& a : pendingTrigger) a.store (-1);
     gestureEngine.onGesture = [this] (Gesture g, bool held, float, float) {
         int sec = gestureEngine.mapping[(size_t) g];
-        if (sec >= 0) triggerSection ((Section) sec, held);
+        if (sec < 0) return;
+        if (held && (Section) sec != Section::PrayerReset) {
+            // Fast intuitive swapping: a new gesture replaces the previous
+            // gesture section. Default state (no gesture) is dry / bypass.
+            for (size_t i = 0; i < (size_t) Section::Count; ++i)
+                if ((int) i != sec) pendingTrigger[i].store (0);
+        }
+        triggerSection ((Section) sec, held);
     };
     // OSC from MediaPipe helper (localhost only by convention; UDP 47861)
     oscOk = osc.connect (47861);
     if (oscOk) osc.addListener (this);
+    startPreviewServer();
     setLatencySamples (0); // zero-latency path, by design
 }
-OwhCamProcessor::~OwhCamProcessor() { osc.removeListener (this); osc.disconnect(); }
+OwhCamProcessor::~OwhCamProcessor()
+{
+    osc.removeListener (this); osc.disconnect();
+    previewRun.store (false);
+    previewServer.close();
+    if (previewThread.joinable()) previewThread.join();
+    if (trackerProcess.isRunning()) trackerProcess.kill();
+}
 
 bool OwhCamProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 {
@@ -117,7 +136,7 @@ void OwhCamProcessor::oscMessageReceived (const OSCMessage& m)
     auto addr = m.getAddressPattern().toString();
     if (addr == "/owh/landmarks" && m.size() >= 64) { // hand(0/1) + 63 floats
         HandFrame& h = (m[0].getInt32() == 0 ? oscLeft : oscRight);
-        h.present = true;
+        h.present = true; lastLandmarkMs.store (Time::currentTimeMillis());
         for (int i = 0; i < 63; ++i) h.lm[(size_t) i] = m[i + 1].getFloat32();
         gestureEngine.pushFrame (oscLeft, oscRight, (double) Time::currentTimeMillis());
     } else if (addr == "/owh/handlost" && m.size() >= 1) {
@@ -303,10 +322,26 @@ void OwhCamProcessor::processBlock (AudioBuffer<float>& buffer, MidiBuffer&)
                 wetR = wetR * (1 - a) + (riserLp[1].process (wetR + nz)) * a;
             }
         }
-        // --- bypass section: fade whole chain back to dry ---
-        float ab = mixAmt (Section::Bypass);
-        float outL = (wetL * (1 - ab) + dryL * ab) * outGain;
-        float outR = (wetR * (1 - ab) + dryR * ab) * outGain;
+        // --- envelope filter (POINT gesture): resonant lowpass whose cutoff
+        // follows the input envelope. No gesture = dry (the bypass state). ---
+        {
+            float a = mixAmt (Section::EnvFilter);
+            float level = jmax (std::fabs (dryL), std::fabs (dryR));
+            float coeff = level > envLevel ? 0.35f : (float) std::exp (-1.0 / (sr * 0.090));
+            envLevel = level + (envLevel - level) * coeff;
+            if (a > 0.001f) {
+                float drive = jlimit (0.0f, 1.0f, envLevel * 2.2f * p ("env_sens"));
+                double targetCut = p ("env_base") * std::pow (2.0, p ("env_range") * drive);
+                envCut += (targetCut - envCut) * 0.02;
+                if ((sampleCounter & 15) == 0)
+                    for (int ch = 0; ch < 2; ++ch) envLp[ch].lowpass (sr, envCut, p ("env_res"));
+                float eL = envLp[0].process (wetL), eR = envLp[1].process (wetR);
+                wetL = wetL * (1 - a) + eL * a;
+                wetR = wetR * (1 - a) + eR * a;
+            }
+        }
+        float outL = wetL * outGain;
+        float outR = wetR * outGain;
         limiter.process (outL, outR); // always last, cannot be gestured off
         L[i] = outL; if (buffer.getNumChannels() > 1) R[i] = outR;
     }
@@ -317,5 +352,80 @@ void OwhCamProcessor::getStateInformation (MemoryBlock& dest)
 { if (auto xml = apvts.copyState().createXml()) copyXmlToBinary (*xml, dest); }
 void OwhCamProcessor::setStateInformation (const void* data, int size)
 { if (auto xml = getXmlFromBinary (data, size)) apvts.replaceState (ValueTree::fromXml (*xml)); }
+
+
+// ---- bundled hand tracker (auto-launched) + camera preview stream ----
+#if JUCE_WINDOWS
+ #include <windows.h>
+ static void owhModuleAnchor() {}
+#endif
+
+void OwhCamProcessor::startTracker()
+{
+    if (trackerProcess.isRunning()) { trackerStatus = "TRACKER RUNNING"; return; }
+#if JUCE_WINDOWS
+    char dllPath[MAX_PATH] = {};
+    HMODULE mod = nullptr;
+    if (GetModuleHandleExA (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                              | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCSTR> (&owhModuleAnchor), &mod)
+        && GetModuleFileNameA (mod, dllPath, MAX_PATH) > 0)
+    {
+        auto dllDir = File (String (dllPath)).getParentDirectory();
+        // VST3: Contents/x86_64-win/OWH CAM.vst3 -> Contents/Resources/tracker
+        // Standalone: tracker/ sits beside the .exe
+        File candidates[] = {
+            dllDir.getParentDirectory().getChildFile ("Resources/tracker/OWH-Tracker.exe"),
+            dllDir.getChildFile ("tracker/OWH-Tracker.exe"),
+            dllDir.getChildFile ("OWH-Tracker.exe")
+        };
+        for (auto& exe : candidates) {
+            if (exe.existsAsFile()) {
+                StringArray args { exe.getFullPathName(), "--port", "47861",
+                                   "--preview-port", "47862" };
+                if (trackerProcess.start (args)) {
+                    trackerStatus = "TRACKER STARTING - CAMERA WARMING UP";
+                    return;
+                }
+            }
+        }
+        trackerStatus = "TRACKER EXE NOT FOUND IN PLUGIN FOLDER";
+    } else trackerStatus = "TRACKER: COULD NOT LOCATE PLUGIN FOLDER";
+#else
+    trackerStatus = "TRACKER BUNDLED IN WINDOWS BUILD ONLY";
+#endif
+}
+
+void OwhCamProcessor::startPreviewServer()
+{
+    if (! previewServer.createListener (47862, "127.0.0.1")) return;
+    previewRun.store (true);
+    previewThread = std::thread ([this] {
+        while (previewRun.load()) {
+            std::unique_ptr<StreamingSocket> client (previewServer.waitForNextConnection());
+            if (client == nullptr) continue;
+            while (previewRun.load() && client->isConnected()) {
+                uint32_t lenBE = 0;
+                if (client->read (&lenBE, 4, true) != 4) break;
+                uint32_t len = ByteOrder::swapIfBigEndian (lenBE);
+                if (len == 0 || len > 2000000) break;
+                MemoryBlock jpeg (len);
+                if (client->read (jpeg.getData(), (int) len, true) != (int) len) break;
+                auto img = ImageFileFormat::loadFrom (jpeg.getData(), jpeg.getSize());
+                if (img.isValid()) {
+                    const ScopedLock sl (previewLock);
+                    previewImage = img;
+                    lastPreviewMs.store (Time::currentTimeMillis());
+                }
+            }
+        }
+    });
+}
+
+Image OwhCamProcessor::preview() const
+{
+    const ScopedLock sl (previewLock);
+    return previewImage;
+}
 
 AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new OwhCamProcessor(); }

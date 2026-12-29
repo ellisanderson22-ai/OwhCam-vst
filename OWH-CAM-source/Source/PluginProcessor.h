@@ -3,6 +3,8 @@
 #include <juce_osc/juce_osc.h>
 #include "DspSections.h"
 #include "GestureEngine.h"
+#include <atomic>
+#include <thread>
 
 class OwhCamProcessor : public juce::AudioProcessor,
                         private juce::OSCReceiver::Listener<juce::OSCReceiver::MessageLoopCallback>
@@ -36,6 +38,11 @@ public:
     Gesture currentGesture() const { return gestureEngine.current(); }
     std::array<HandFrame,2> lastHands() const { return gestureEngine.lastHands(); }
     bool oscConnected() const { return oscOk; }
+    void startTracker();
+    bool trackerRunning() { return trackerProcess.isRunning(); }
+    juce::String getTrackerStatus() const { return trackerStatus; }
+    juce::Image preview() const;
+    int64_t landmarkAgeMs() const { return juce::Time::currentTimeMillis() - lastLandmarkMs.load(); }
     juce::String lastFiredName() const { return lastFired; }
     int64_t lastFiredMs() const { return lastFiredTime; }
 
@@ -55,7 +62,8 @@ private:
     std::array<owh::SectionState, (size_t) Section::Count> sections;
     std::array<std::atomic<int>, (size_t) Section::Count> pendingTrigger {}; // -1 none,0 off,1 on,2 toggle,3 oneshot
     // filters: 2 cascaded biquads/ch for HP & LP (slope via cascade count)
-    owh::Biquad hp[2][2], lp[2][2], riserLp[2], crushTone[2], hornsTone[2];
+    owh::Biquad hp[2][2], lp[2][2], riserLp[2], crushTone[2], hornsTone[2], envLp[2];
+    float envLevel = 0.0f; double envCut = 300.0;
     // halo chorus/phaser-ish: short modulated delay
     owh::RingBuffer haloBuf; double haloPhase = 0;
     // bloom: feedback delay network (cheap reverb throw)
@@ -70,5 +78,15 @@ private:
     juce::OSCReceiver osc; bool oscOk = false;
     HandFrame oscLeft, oscRight;
     juce::String lastFired; int64_t lastFiredTime = 0;
+    // bundled tracker process + camera preview stream (localhost only)
+    void startPreviewServer();
+    juce::ChildProcess trackerProcess;
+    juce::String trackerStatus { "TRACKER NOT STARTED" };
+    juce::StreamingSocket previewServer;
+    std::thread previewThread;
+    std::atomic<bool> previewRun { false };
+    mutable juce::CriticalSection previewLock;
+    juce::Image previewImage;
+    std::atomic<int64_t> lastPreviewMs { 0 }, lastLandmarkMs { 0 };
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (OwhCamProcessor)
 };

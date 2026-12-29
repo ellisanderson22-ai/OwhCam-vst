@@ -2,7 +2,7 @@
 
 Early-2000s digicam-styled VST3 master effect. You dial each section in by
 hand; hand gestures (webcam + local MediaPipe tracking) only **trigger** the
-sections. Point = bypass, knob-turn right = high-pass, left = low-pass,
+sections. Point = envelope filter, knob-turn right = high-pass, left = low-pass,
 fist = tape stop, sword fingers = stutter, open palm = bloom, pinch =
 freeze, horns = saturation, claw = crush, palms together = prayer reset.
 Full spec: `../seraph-cam/OWH-CAM-spec.md`.

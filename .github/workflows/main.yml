@@ -9,8 +9,17 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Build bundled hand tracker (MediaPipe, PyInstaller)
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          pip install "mediapipe==0.10.14" "opencv-python-headless==4.10.0.84" python-osc pyinstaller "numpy<2"
+          pyinstaller --noconfirm --clean --onedir --noconsole --name OWH-Tracker --collect-all mediapipe --distpath tracker-dist --workpath tracker-build OWH-CAM-source/tools/mediapipe_osc_helper.py
       - name: Configure (MSVC, Release)
-        run: cmake -B build -A x64 -DCMAKE_BUILD_TYPE=Release -S OWH-CAM-source
+        run: cmake -S OWH-CAM-source -B build -A x64 -DCMAKE_BUILD_TYPE=Release
       - name: Build
         run: cmake --build build --config Release --parallel
       - name: Collect artefacts
@@ -21,6 +30,9 @@ jobs:
           Copy-Item "build/OWHCAM_artefacts/Release/Standalone/OWH CAM.exe" dist/
           Copy-Item -Recurse OWH-CAM-source/tools dist/
           Copy-Item OWH-CAM-source/README.md dist/
+          New-Item -ItemType Directory -Force "dist/OWH CAM.vst3/Contents/Resources" | Out-Null
+          Copy-Item -Recurse tracker-dist/OWH-Tracker "dist/OWH CAM.vst3/Contents/Resources/tracker"
+          Copy-Item -Recurse tracker-dist/OWH-Tracker dist/tracker
       - uses: actions/upload-artifact@v4
         with:
           name: OWH-CAM-windows
